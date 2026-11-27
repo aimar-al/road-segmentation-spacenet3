@@ -1,0 +1,29 @@
+# Data and model artifacts — NEVER commit these
+data/
+outputs/
+models/
+*.pth
+*.ckpt
+*.pt
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Environment / IDE / OS
+.env
+.idea/
+.vscode/
+.DS_Store
+
+# Logs
+runs/
+*.log

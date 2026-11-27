@@ -1,0 +1,27 @@
+[project]
+name = "road-segmentation-spacenet3"
+version = "0.1.0"
+description = "Binary road segmentation on SpaceNet 3 (PAN+MS fusion)"
+requires-python = ">=3.11"
+dependencies = [
+    "huggingface-hub>=0.26",
+    "pyarrow>=18.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.8",
+    "jupyterlab>=4.3",
+    "ipykernel>=6.29",
+]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP", "B", "C4", "SIM"]
