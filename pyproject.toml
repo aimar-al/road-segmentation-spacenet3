@@ -5,7 +5,11 @@ description = "Binary road segmentation on SpaceNet 3 (PAN+MS fusion)"
 requires-python = ">=3.11"
 dependencies = [
     "huggingface-hub>=0.26",
+    "imagecodecs>=2026.3.6",
+    "pandas>=3.1.2",
+    "pillow>=13.0.0",
     "pyarrow>=18.0",
+    "tifffile>=2026.3.3",
 ]
 
 [project.optional-dependencies]
