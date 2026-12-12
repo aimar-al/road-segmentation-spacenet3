@@ -6,10 +6,16 @@ requires-python = ">=3.11"
 dependencies = [
     "huggingface-hub>=0.26",
     "imagecodecs>=2026.3.6",
+    "matplotlib>=3.11.2",
+    "numpy>=2.4.6",
     "pandas>=3.1.2",
     "pillow>=13.0.0",
     "pyarrow>=18.0",
+    "pyyaml>=6.0.4",
+    "scipy>=1.17.1",
+    "segmentation-models-pytorch>=0.6.0",
     "tifffile>=2026.3.3",
+    "torch>=2.15.0",
 ]
 
 [project.optional-dependencies]

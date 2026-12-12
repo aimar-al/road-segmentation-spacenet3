@@ -23,6 +23,7 @@ dist/
 .idea/
 .vscode/
 .DS_Store
+*.egg-info/
 
 # Logs
 runs/
