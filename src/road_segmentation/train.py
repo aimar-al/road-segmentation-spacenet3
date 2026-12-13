@@ -23,6 +23,8 @@ from .dataset import (
 from .losses import build_loss
 from .metrics import RoadSegmentationMeter
 from .models import build_model
+from .evaluate import run_evaluation
+from .plot_history import plot_experiment_history
 
 
 def set_seed(seed: int) -> None:
@@ -262,6 +264,13 @@ def run_training(config_path: str | Path) -> Path:
         )
 
     print(f"Training complete. Best validation IoU: {best_val_iou:.4f} -> saved in {out_dir}")
+    plot_experiment_history(out_dir)
+    run_evaluation(
+        exp_dir=out_dir,
+        split="validation",
+        checkpoint_name="best_model.pt",
+        vis_per_city=2,
+    )
     return out_dir
 
 

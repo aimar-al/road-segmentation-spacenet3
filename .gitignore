@@ -1,7 +1,6 @@
 # Data and model artifacts — NEVER commit these
 data/
 outputs/
-models/
 *.pth
 *.ckpt
 *.pt

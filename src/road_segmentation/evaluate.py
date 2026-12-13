@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +32,9 @@ def _save_prediction_figure(
     city: str,
     save_path: Path,
 ) -> None:
-    """Save a 4-panel visual comparison (RGB, Ground Truth, Probability, Binary Overlay)."""
+    """Save a 4-panel visual comparison (RGB, Ground Truth, Probability, TP/FP/FN Error Map)."""
     import matplotlib.pyplot as plt
+    from matplotlib.patches import Patch
 
     sharp = pansharpen_gs_gpu(ms, pan)[0]  # (8, H, W)
     rgb = sharp[[4, 2, 1]].cpu().numpy().transpose(1, 2, 0)
@@ -43,23 +46,39 @@ def _save_prediction_figure(
             lo, hi = np.percentile(valid, (2, 98))
             vis_rgb[:, :, c] = np.clip((ch - lo) / (hi - lo + 1e-6), 0.0, 1.0)
 
-    gt_np = target[0, 0].cpu().numpy()
+    gt_np = target[0, 0].cpu().numpy() > 0.5
     prob_np = prob[0, 0].cpu().numpy()
-    pred_np = (prob_np >= threshold).astype(np.float32)
+    pred_np = prob_np >= threshold
+    valid_np = pan[0, 0].cpu().numpy() > 0
+
+    tp = pred_np & gt_np & valid_np
+    fp = pred_np & (~gt_np) & valid_np
+    fn = (~pred_np) & gt_np & valid_np
+
+    overlay = vis_rgb.copy()
+    alpha = 0.55
+    overlay[tp] = (1.0 - alpha) * overlay[tp] + alpha * np.array([0.1, 0.9, 0.2])
+    overlay[fp] = (1.0 - alpha) * overlay[fp] + alpha * np.array([0.95, 0.15, 0.15])
+    overlay[fn] = (1.0 - alpha) * overlay[fn] + alpha * np.array([0.15, 0.65, 1.0])
 
     fig, axes = plt.subplots(1, 4, figsize=(20, 5))
     axes[0].imshow(vis_rgb)
     axes[0].set_title(f"{city} — Chip {chip_id} (Pansharpened RGB)")
 
-    axes[1].imshow(gt_np, cmap="gray", vmin=0, vmax=1)
+    axes[1].imshow(gt_np.astype(np.float32), cmap="gray", vmin=0, vmax=1)
     axes[1].set_title("Ground Truth")
 
     axes[2].imshow(prob_np, cmap="magma", vmin=0, vmax=1)
     axes[2].set_title("Predicted Probability")
 
-    axes[3].imshow(vis_rgb)
-    axes[3].imshow(pred_np, cmap="Reds", alpha=0.45)
-    axes[3].set_title(f"Prediction Overlay (thr={threshold})")
+    axes[3].imshow(overlay)
+    axes[3].set_title(f"TP / FP / FN Map (thr={threshold})")
+    legend_handles = [
+        Patch(facecolor=(0.1, 0.9, 0.2), label="TP (Correct)"),
+        Patch(facecolor=(0.95, 0.15, 0.15), label="FP (False Road)"),
+        Patch(facecolor=(0.15, 0.65, 1.0), label="FN (Missed Road)"),
+    ]
+    axes[3].legend(handles=legend_handles, loc="lower right", fontsize=8, framealpha=0.85)
 
     for ax in axes:
         ax.axis("off")
@@ -74,7 +93,7 @@ def run_evaluation(
     exp_dir: str | Path,
     split: str = "test",
     checkpoint_name: str = "best_model.pt",
-    save_vis: int = 0,
+    vis_per_city: int = 2,
 ) -> dict[str, Any]:
     """Evaluate a trained experiment checkpoint on validation or test split."""
     exp_path = Path(exp_dir)
@@ -101,10 +120,12 @@ def run_evaluation(
 
     meter = RoadSegmentationMeter(threshold=threshold)
     vis_dir = exp_path / f"predictions_{split}"
-    if save_vis > 0:
+    if vis_per_city > 0:
+        if vis_dir.exists():
+            shutil.rmtree(vis_dir)
         vis_dir.mkdir(parents=True, exist_ok=True)
 
-    saved_count = 0
+    saved_per_city: dict[str, int] = defaultdict(int)
     for idx in range(len(dataset)):
         sample = dataset[idx]
         ms = sample["ms"].unsqueeze(0).to(device)
@@ -124,7 +145,12 @@ def run_evaluation(
         )
         meter.update(probs, target, valid_mask, cities=[city])
 
-        if saved_count < save_vis and sample["valid_frac"] > 0.8:
+        road_ratio = float(target.mean().item())
+        if (
+            saved_per_city[city] < vis_per_city
+            and sample["valid_frac"] > 0.85
+            and road_ratio > 0.02
+        ):
             _save_prediction_figure(
                 ms=ms,
                 pan=pan,
@@ -135,7 +161,7 @@ def run_evaluation(
                 city=city,
                 save_path=vis_dir / f"{city.lower().replace(' ', '_')}_{chip_id}.png",
             )
-            saved_count += 1
+            saved_per_city[city] += 1
 
     metrics = meter.compute()
     report = {
@@ -160,6 +186,8 @@ def run_evaluation(
             f"{vals['precision']:>9.4f} | {vals['recall']:>8.4f}"
         )
     print(f"\nSaved full metrics to {out_json}")
+    if vis_per_city > 0:
+        print(f"Saved sample prediction figures per city: {dict(saved_per_city)} -> {vis_dir}")
     return report
 
 
@@ -185,17 +213,17 @@ def main() -> None:
         help="Checkpoint filename inside the experiment folder.",
     )
     parser.add_argument(
-        "--save-vis",
+        "--vis-per-city",
         type=int,
-        default=0,
-        help="Number of sample prediction figures to save (0 to disable).",
+        default=2,
+        help="Number of sample prediction figures to save per city (0 to disable).",
     )
     args = parser.parse_args()
     run_evaluation(
         exp_dir=args.exp,
         split=args.split,
         checkpoint_name=args.checkpoint,
-        save_vis=args.save_vis,
+        vis_per_city=args.vis_per_city,
     )
 
 

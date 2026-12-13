@@ -1,4 +1,4 @@
-# Experiment 01: Baseline Configuration (SpaceNet 3 Road Segmentation)
+# Experiment 01: Baseline Configuration (Uniform Random Sampling)
 experiment_name: exp01_baseline
 seed: 42
 output_dir: models/exp01_baseline
@@ -8,7 +8,7 @@ data:
   in_channels: 8
   patch_size: 256
   patches_per_chip: 4
-  p_road: 0.70
+  p_road: 0.00
   min_valid_ratio: 0.50
   augment: true
 
@@ -31,7 +31,7 @@ model:
   classes: 1
 
 training:
-  epochs: 2
+  epochs: 25
   learning_rate: 1.0e-3
   weight_decay: 1.0e-4
   optimizer: adamw
