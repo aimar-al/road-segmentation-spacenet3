@@ -90,26 +90,30 @@ def normalize_batch_gpu(
     images: torch.Tensor,
     valid_mask: torch.Tensor,
     stats: dict[str, list[float]] = NORM_STATS,
+    band_indices: list[int] | None = None,
 ) -> torch.Tensor:
-    """Apply per-band [P1, P99] clipping and Z-score normalization, zeroing nodata pixels.
-
-    Args:
-        images: Tensor of shape (B, 8, H, W), float32.
-        valid_mask: Binary tensor of shape (B, 1, H, W) or (B, H, W), float32.
-        stats: Dictionary with 'p1', 'p99', 'mean', 'std' lists of length 8.
-
-    Returns:
-        Normalized tensor of shape (B, 8, H, W), float32.
-    """
+    """Apply per-band [P1, P99] clipping and Z-score normalization, zeroing nodata pixels."""
     if valid_mask.ndim == 3:
         valid_mask = valid_mask.unsqueeze(1)
 
+    if band_indices is not None:
+        images = images[:, band_indices, :, :]
+        p1_vals = [stats["p1"][i] for i in band_indices]
+        p99_vals = [stats["p99"][i] for i in band_indices]
+        mean_vals = [stats["mean"][i] for i in band_indices]
+        std_vals = [stats["std"][i] for i in band_indices]
+    else:
+        p1_vals = stats["p1"]
+        p99_vals = stats["p99"]
+        mean_vals = stats["mean"]
+        std_vals = stats["std"]
+
     device = images.device
     dtype = images.dtype
-    p1 = torch.tensor(stats["p1"], device=device, dtype=dtype).view(1, -1, 1, 1)
-    p99 = torch.tensor(stats["p99"], device=device, dtype=dtype).view(1, -1, 1, 1)
-    mean = torch.tensor(stats["mean"], device=device, dtype=dtype).view(1, -1, 1, 1)
-    std = torch.tensor(stats["std"], device=device, dtype=dtype).view(1, -1, 1, 1)
+    p1 = torch.tensor(p1_vals, device=device, dtype=dtype).view(1, -1, 1, 1)
+    p99 = torch.tensor(p99_vals, device=device, dtype=dtype).view(1, -1, 1, 1)
+    mean = torch.tensor(mean_vals, device=device, dtype=dtype).view(1, -1, 1, 1)
+    std = torch.tensor(std_vals, device=device, dtype=dtype).view(1, -1, 1, 1)
 
     normed = (images.clamp(min=p1, max=p99) - mean) / std
     return normed * valid_mask
@@ -120,21 +124,16 @@ def prepare_batch_gpu(
     batch: dict[str, Any],
     device: torch.device,
     stats: dict[str, list[float]] = NORM_STATS,
+    band_indices: list[int] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Move a raw CPU batch to GPU and execute pansharpening + normalization on the fly.
-
-    Returns:
-        images: (B, 8, H, W) float32 normalized tensor.
-        masks: (B, 1, H, W) float32 binary road mask.
-        valid_masks: (B, 1, H, W) float32 binary valid pixel mask (1 = valid, 0 = nodata).
-    """
+    """Move a raw CPU batch to GPU and execute pansharpening + normalization on the fly."""
     ms = batch["ms"].to(device, non_blocking=True)
     pan = batch["pan"].to(device, non_blocking=True)
     masks = batch["mask"].to(device, non_blocking=True)
     valid_masks = batch["valid_mask"].to(device, non_blocking=True)
 
     sharp = pansharpen_gs_gpu(ms, pan)
-    images = normalize_batch_gpu(sharp, valid_masks, stats=stats)
+    images = normalize_batch_gpu(sharp, valid_masks, stats=stats, band_indices=band_indices)
     return images, masks, valid_masks
 
 
@@ -303,6 +302,110 @@ class SpaceNet3PatchDataset(Dataset):
         }
 
 
+class SpaceNet3GridDataset(Dataset):
+    """Training dataset extracting deterministic overlapping grid crops over each chip."""
+
+    def __init__(
+        self,
+        data_root: str | Path,
+        split: str = "train",
+        patch_size: int = 256,
+        stride: int = 192,
+        min_valid_ratio: float = 0.50,
+        augment: bool = True,
+        seed: int = 42,
+    ) -> None:
+        if patch_size % SCALE_FACTOR != 0 or stride % SCALE_FACTOR != 0:
+            raise ValueError(f"patch_size and stride must be divisible by {SCALE_FACTOR}.")
+
+        self.data_root = Path(data_root)
+        self.data_dir = self.data_root / "DATA"
+        self.split = split
+        self.patch_size = patch_size
+        self.stride = stride
+        self.ms_patch_size = patch_size // SCALE_FACTOR
+        self.min_valid_ratio = min_valid_ratio
+        self.augment = augment
+        self.base_seed = seed
+
+        meta_path = self.data_root / "METADATA" / "sample.parquet"
+        df = pd.read_parquet(meta_path)
+        self.df = df[df["ml:split"] == split].reset_index(drop=True)
+        if self.df.empty:
+            raise ValueError(f"No samples found for split='{split}' in {meta_path}.")
+
+        self.grid_index: list[tuple[int, int, int]] = []
+        for chip_idx in range(len(self.df)):
+            row = self.df.iloc[chip_idx]
+            sample_dir = self.data_dir / str(row["internal:relative_path"])
+            pan = tifffile.imread(sample_dir / "pan.tif")
+            valid_mask = pan > 0
+            H, W = pan.shape
+
+            r_starts = _compute_window_starts(H, self.patch_size, self.stride)
+            c_starts = _compute_window_starts(W, self.patch_size, self.stride)
+
+            for r0 in r_starts:
+                for c0 in c_starts:
+                    patch_valid = valid_mask[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size]
+                    if patch_valid.mean() >= self.min_valid_ratio:
+                        self.grid_index.append((chip_idx, r0 // SCALE_FACTOR, c0 // SCALE_FACTOR))
+
+        self._call_counts: dict[int, int] = {}
+        avg_per_chip = len(self.grid_index) / max(1, len(self.df))
+        print(
+            f"[GridDataset] split='{split}' | chips={len(self.df)} | "
+            f"patch={self.patch_size}, stride={self.stride} | "
+            f"valid_patches={len(self.grid_index):,} (avg {avg_per_chip:.1f}/chip)"
+        )
+
+    def __len__(self) -> int:
+        return len(self.grid_index)
+
+    def _get_rng(self, idx: int) -> np.random.Generator:
+        worker_info = torch.utils.data.get_worker_info()
+        worker_id = worker_info.id if worker_info is not None else 0
+        count = self._call_counts.get(idx, 0)
+        self._call_counts[idx] = count + 1
+        return np.random.default_rng(
+            self.base_seed + idx * 1009 + count * 7919 + worker_id * 9176
+        )
+
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        rng = self._get_rng(idx)
+        chip_idx, r_ms, c_ms = self.grid_index[idx]
+        row = self.df.iloc[chip_idx]
+        sample_dir = self.data_dir / str(row["internal:relative_path"])
+
+        pan = tifffile.imread(sample_dir / "pan.tif")
+        ms = tifffile.imread(sample_dir / "ms.tif")
+        roads = tifffile.imread(sample_dir / "roads.tif")
+
+        r0 = r_ms * SCALE_FACTOR
+        c0 = c_ms * SCALE_FACTOR
+
+        ms_crop = ms[:, r_ms : r_ms + self.ms_patch_size, c_ms : c_ms + self.ms_patch_size]
+        pan_crop = pan[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size]
+        mask_crop = (roads[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size] > 0).astype(
+            np.float32
+        )
+        valid_crop = (pan_crop > 0).astype(np.float32)
+
+        if self.augment:
+            ms_crop, pan_crop, mask_crop, valid_crop = _apply_d4_augmentation(
+                ms_crop, pan_crop, mask_crop, valid_crop, rng
+            )
+
+        return {
+            "ms": torch.from_numpy(ms_crop.astype(np.float32)),
+            "pan": torch.from_numpy(pan_crop[None, ...].astype(np.float32)),
+            "mask": torch.from_numpy(mask_crop[None, ...]),
+            "valid_mask": torch.from_numpy(valid_crop[None, ...]),
+            "city": str(row["ml:city"]),
+            "chip_id": str(row["internal:relative_path"]),
+        }
+
+
 class SpaceNet3FullChipDataset(Dataset):
     """Evaluation dataset returning full chips (any HxW resolution) for sliding-window inference."""
 
@@ -363,6 +466,7 @@ def predict_full_chip_sliding_window(
     stride: int = 192,
     window_batch_size: int = 16,
     stats: dict[str, list[float]] = NORM_STATS,
+    band_indices: list[int] | None = None,
 ) -> torch.Tensor:
     """Run overlapping sliding-window inference on a full chip of arbitrary (H, W) size."""
     if window_size % SCALE_FACTOR != 0 or stride % SCALE_FACTOR != 0:
@@ -400,7 +504,9 @@ def predict_full_chip_sliding_window(
         val_batch = torch.cat(val_wins, dim=0)
 
         sharp_batch = pansharpen_gs_gpu(ms_batch, pan_batch)
-        norm_batch = normalize_batch_gpu(sharp_batch, val_batch, stats=stats)
+        norm_batch = normalize_batch_gpu(
+            sharp_batch, val_batch, stats=stats, band_indices=band_indices
+        )
         probs = torch.sigmoid(model(norm_batch))
 
         for i, (r0, c0) in enumerate(batch_coords):
@@ -422,16 +528,28 @@ def build_dataloaders(cfg: dict[str, Any]) -> dict[str, DataLoader]:
     pin_memory = bool(loader_cfg.get("pin_memory", True))
     seed = int(cfg.get("seed", 42))
 
-    train_ds = SpaceNet3PatchDataset(
-        data_root=data_root,
-        split="train",
-        patch_size=patch_size,
-        patches_per_chip=int(data_cfg.get("patches_per_chip", 4)),
-        p_road=float(data_cfg.get("p_road", 0.70)),
-        min_valid_ratio=float(data_cfg.get("min_valid_ratio", 0.50)),
-        augment=bool(data_cfg.get("augment", True)),
-        seed=seed,
-    )
+    sampling_mode = str(data_cfg.get("sampling_mode", "random")).lower()
+    if sampling_mode == "grid":
+        train_ds: Dataset = SpaceNet3GridDataset(
+            data_root=data_root,
+            split="train",
+            patch_size=patch_size,
+            stride=int(data_cfg.get("stride", 192)),
+            min_valid_ratio=float(data_cfg.get("min_valid_ratio", 0.50)),
+            augment=bool(data_cfg.get("augment", True)),
+            seed=seed,
+        )
+    else:
+        train_ds = SpaceNet3PatchDataset(
+            data_root=data_root,
+            split="train",
+            patch_size=patch_size,
+            patches_per_chip=int(data_cfg.get("patches_per_chip", 4)),
+            p_road=float(data_cfg.get("p_road", 0.70)),
+            min_valid_ratio=float(data_cfg.get("min_valid_ratio", 0.50)),
+            augment=bool(data_cfg.get("augment", True)),
+            seed=seed,
+        )
 
     val_ds = SpaceNet3FullChipDataset(data_root=data_root, split="validation")
     test_ds = SpaceNet3FullChipDataset(data_root=data_root, split="test")

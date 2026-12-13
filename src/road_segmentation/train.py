@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 import random
 import time
 from pathlib import Path
@@ -20,10 +21,10 @@ from .dataset import (
     predict_full_chip_sliding_window,
     prepare_batch_gpu,
 )
+from .evaluate import run_evaluation
 from .losses import build_loss
 from .metrics import RoadSegmentationMeter
 from .models import build_model
-from .evaluate import run_evaluation
 from .plot_history import plot_experiment_history
 
 
@@ -55,52 +56,20 @@ def build_optimizer(model: nn.Module, cfg: dict[str, Any]) -> torch.optim.Optimi
 def build_scheduler(
     optimizer: torch.optim.Optimizer,
     cfg: dict[str, Any],
+    total_cycles: int,
 ) -> torch.optim.lr_scheduler.LRScheduler | None:
     """Instantiate learning rate scheduler from training config."""
     train_cfg = cfg["training"]
     sched_name = str(train_cfg.get("scheduler", "cosine")).lower()
-    epochs = int(train_cfg.get("epochs", 25))
 
     if sched_name == "cosine":
         return torch.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=epochs, eta_min=1e-6
+            optimizer, T_max=total_cycles, eta_min=1e-6
         )
     if sched_name in {"none", "null", ""}:
         return None
 
     raise ValueError(f"Unsupported scheduler: '{sched_name}'. Expected 'cosine' or 'none'.")
-
-
-def train_one_epoch(
-    model: nn.Module,
-    loader: DataLoader,
-    criterion: nn.Module,
-    optimizer: torch.optim.Optimizer,
-    scaler: Any,
-    device: torch.device,
-    use_amp: bool,
-) -> float:
-    """Run one training epoch and return mean loss."""
-    model.train()
-    total_loss = 0.0
-    num_batches = 0
-
-    for batch in loader:
-        images, masks, valid_masks = prepare_batch_gpu(batch, device=device)
-
-        optimizer.zero_grad(set_to_none=True)
-        with torch.amp.autocast(device_type=device.type, enabled=use_amp):
-            logits = model(images)
-            loss = criterion(logits, masks, valid_masks)
-
-        scaler.scale(loss).backward()
-        scaler.step(optimizer)
-        scaler.update()
-
-        total_loss += float(loss.item())
-        num_batches += 1
-
-    return total_loss / max(1, num_batches)
 
 
 @torch.no_grad()
@@ -112,6 +81,7 @@ def evaluate_split(
 ) -> dict[str, dict[str, float]]:
     """Evaluate full-chip sliding-window predictions across an entire split."""
     inf_cfg = cfg.get("inference", {})
+    band_indices = cfg.get("data", {}).get("band_indices", None)
     window_size = int(inf_cfg.get("window_size", 256))
     stride = int(inf_cfg.get("stride", 192))
     window_batch_size = int(inf_cfg.get("window_batch_size", 16))
@@ -134,6 +104,7 @@ def evaluate_split(
             window_size=window_size,
             stride=stride,
             window_batch_size=window_batch_size,
+            band_indices=band_indices,
         )
         meter.update(probs, masks, valid_masks, cities=cities)
 
@@ -149,7 +120,7 @@ def save_config_snapshot(cfg: dict[str, Any], out_path: Path) -> None:
 
 
 def run_training(config_path: str | Path) -> Path:
-    """Execute full training loop from a YAML configuration path."""
+    """Execute training loop (either epoch-based or step-budget-based) from YAML config."""
     cfg = load_config(config_path)
     seed = int(cfg.get("seed", 42))
     set_seed(seed)
@@ -160,13 +131,30 @@ def run_training(config_path: str | Path) -> Path:
     save_config_snapshot(cfg, out_dir / "config.yaml")
 
     loaders = build_dataloaders(cfg)
+    train_loader = loaders["train"]
     model = build_model(cfg).to(device)
     criterion = build_loss(cfg).to(device)
     optimizer = build_optimizer(model, cfg)
-    scheduler = build_scheduler(optimizer, cfg)
 
     train_cfg = cfg["training"]
-    epochs = int(train_cfg.get("epochs", 25))
+    band_indices = cfg.get("data", {}).get("band_indices", None)
+    steps_per_epoch = len(train_loader)
+
+    # Support step-budget training (max_steps) for fair cross-dataset comparisons
+    max_steps_cfg = train_cfg.get("max_steps", None)
+    if max_steps_cfg is not None:
+        total_steps = int(max_steps_cfg)
+        eval_every_steps = int(train_cfg.get("eval_every_steps", steps_per_epoch))
+        step_scheduler_per_batch = True
+        scheduler = build_scheduler(optimizer, cfg, total_cycles=total_steps)
+    else:
+        epochs = int(train_cfg.get("epochs", 25))
+        total_steps = epochs * steps_per_epoch
+        eval_every_steps = steps_per_epoch
+        step_scheduler_per_batch = False
+        scheduler = build_scheduler(optimizer, cfg, total_cycles=epochs)
+
+    total_evals = math.ceil(total_steps / eval_every_steps)
     use_amp = bool(train_cfg.get("amp", True)) and device.type == "cuda"
     scaler = (
         torch.amp.GradScaler(device.type, enabled=use_amp)
@@ -177,11 +165,15 @@ def run_training(config_path: str | Path) -> Path:
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Experiment: {cfg.get('experiment_name', out_dir.name)} | Device: {device}")
     print(f"Architecture: {cfg['model']['architecture']} ({cfg['model']['encoder']}) | Trainable params: {n_params:,}")
-    print(f"Train batches/epoch: {len(loaders['train'])} | Val chips: {len(loaders['validation'])}")
+    print(
+        f"Train batches/epoch: {steps_per_epoch} | Total steps: {total_steps:,} | "
+        f"Eval every: {eval_every_steps} steps ({total_evals} evals) | Val chips: {len(loaders['validation'])}"
+    )
 
     history_path = out_dir / "history.csv"
     fieldnames = [
         "epoch",
+        "step",
         "lr",
         "train_loss",
         "val_iou",
@@ -199,69 +191,101 @@ def run_training(config_path: str | Path) -> Path:
         writer.writeheader()
 
     best_val_iou = -1.0
+    global_step = 0
+    eval_idx = 0
+    window_loss_sum = 0.0
+    window_steps = 0
+    window_lr = optimizer.param_groups[0]["lr"]
+    t_window_start = time.perf_counter()
 
-    for epoch in range(1, epochs + 1):
-        t0 = time.perf_counter()
-        current_lr = optimizer.param_groups[0]["lr"]
+    while global_step < total_steps:
+        model.train()
+        for batch in train_loader:
+            if global_step >= total_steps:
+                break
 
-        train_loss = train_one_epoch(
-            model=model,
-            loader=loaders["train"],
-            criterion=criterion,
-            optimizer=optimizer,
-            scaler=scaler,
-            device=device,
-            use_amp=use_amp,
-        )
+            if window_steps == 0:
+                window_lr = optimizer.param_groups[0]["lr"]
 
-        if scheduler is not None:
-            scheduler.step()
+            images, masks, valid_masks = prepare_batch_gpu(
+                batch, device, band_indices=band_indices
+            )
 
-        val_metrics = evaluate_split(model, loaders["validation"], cfg, device)
-        g = val_metrics["global"]
-        elapsed = time.perf_counter() - t0
+            optimizer.zero_grad(set_to_none=True)
+            with torch.amp.autocast(device_type=device.type, enabled=use_amp):
+                logits = model(images)
+                loss = criterion(logits, masks, valid_masks)
 
-        row = {
-            "epoch": epoch,
-            "lr": round(current_lr, 8),
-            "train_loss": round(train_loss, 6),
-            "val_iou": g["iou"],
-            "val_f1": g["f1"],
-            "val_precision": g["precision"],
-            "val_recall": g["recall"],
-            "val_iou_vegas": val_metrics.get("Las Vegas", {}).get("iou", 0.0),
-            "val_iou_paris": val_metrics.get("Paris", {}).get("iou", 0.0),
-            "val_iou_shanghai": val_metrics.get("Shanghai", {}).get("iou", 0.0),
-            "val_iou_khartoum": val_metrics.get("Khartoum", {}).get("iou", 0.0),
-            "epoch_sec": round(elapsed, 2),
-        }
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
 
-        with history_path.open("a", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=fieldnames)
-            writer.writerow(row)
+            if step_scheduler_per_batch and scheduler is not None:
+                scheduler.step()
 
-        checkpoint = {
-            "epoch": epoch,
-            "model_state_dict": model.state_dict(),
-            "optimizer_state_dict": optimizer.state_dict(),
-            "val_iou": g["iou"],
-            "config": cfg,
-        }
-        torch.save(checkpoint, out_dir / "last_model.pt")
+            window_loss_sum += float(loss.item())
+            window_steps += 1
+            global_step += 1
 
-        is_best = g["iou"] > best_val_iou
-        if is_best:
-            best_val_iou = g["iou"]
-            torch.save(checkpoint, out_dir / "best_model.pt")
+            is_eval_point = (global_step % eval_every_steps == 0) or (global_step == total_steps)
+            if is_eval_point:
+                if not step_scheduler_per_batch and scheduler is not None:
+                    scheduler.step()
 
-        marker = " *BEST*" if is_best else ""
-        print(
-            f"[Epoch {epoch:02d}/{epochs:02d}] "
-            f"loss={train_loss:.4f} | val_IoU={g['iou']:.4f} | val_F1={g['f1']:.4f} "
-            f"(Vegas={row['val_iou_vegas']:.3f}, Paris={row['val_iou_paris']:.3f}, "
-            f"Shanghai={row['val_iou_shanghai']:.3f}, Khartoum={row['val_iou_khartoum']:.3f}) "
-            f"| {elapsed:.1f}s{marker}"
-        )
+                eval_idx += 1
+                mean_train_loss = window_loss_sum / max(1, window_steps)
+                val_metrics = evaluate_split(model, loaders["validation"], cfg, device)
+                g = val_metrics["global"]
+                elapsed = time.perf_counter() - t_window_start
+
+                row = {
+                    "epoch": eval_idx,
+                    "step": global_step,
+                    "lr": round(window_lr, 8),
+                    "train_loss": round(mean_train_loss, 6),
+                    "val_iou": g["iou"],
+                    "val_f1": g["f1"],
+                    "val_precision": g["precision"],
+                    "val_recall": g["recall"],
+                    "val_iou_vegas": val_metrics.get("Las Vegas", {}).get("iou", 0.0),
+                    "val_iou_paris": val_metrics.get("Paris", {}).get("iou", 0.0),
+                    "val_iou_shanghai": val_metrics.get("Shanghai", {}).get("iou", 0.0),
+                    "val_iou_khartoum": val_metrics.get("Khartoum", {}).get("iou", 0.0),
+                    "epoch_sec": round(elapsed, 2),
+                }
+
+                with history_path.open("a", newline="", encoding="utf-8") as f:
+                    writer = csv.DictWriter(f, fieldnames=fieldnames)
+                    writer.writerow(row)
+
+                checkpoint = {
+                    "epoch": eval_idx,
+                    "step": global_step,
+                    "model_state_dict": model.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
+                    "val_iou": g["iou"],
+                    "config": cfg,
+                }
+                torch.save(checkpoint, out_dir / "last_model.pt")
+
+                is_best = g["iou"] > best_val_iou
+                if is_best:
+                    best_val_iou = g["iou"]
+                    torch.save(checkpoint, out_dir / "best_model.pt")
+
+                marker = " *BEST*" if is_best else ""
+                print(
+                    f"[Eval {eval_idx:02d}/{total_evals:02d} | Step {global_step:,}/{total_steps:,}] "
+                    f"loss={mean_train_loss:.4f} | val_IoU={g['iou']:.4f} | val_F1={g['f1']:.4f} "
+                    f"(Vegas={row['val_iou_vegas']:.3f}, Paris={row['val_iou_paris']:.3f}, "
+                    f"Shanghai={row['val_iou_shanghai']:.3f}, Khartoum={row['val_iou_khartoum']:.3f}) "
+                    f"| {elapsed:.1f}s{marker}"
+                )
+
+                window_loss_sum = 0.0
+                window_steps = 0
+                t_window_start = time.perf_counter()
+                model.train()
 
     print(f"Training complete. Best validation IoU: {best_val_iou:.4f} -> saved in {out_dir}")
     plot_experiment_history(out_dir)

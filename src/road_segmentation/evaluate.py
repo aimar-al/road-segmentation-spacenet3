@@ -113,6 +113,7 @@ def run_evaluation(
     dataset = SpaceNet3FullChipDataset(data_root=data_root, split=split)
 
     inf_cfg = cfg.get("inference", {})
+    band_indices = cfg.get("data", {}).get("band_indices", None)
     window_size = int(inf_cfg.get("window_size", 256))
     stride = int(inf_cfg.get("stride", 192))
     window_batch_size = int(inf_cfg.get("window_batch_size", 16))
@@ -142,6 +143,7 @@ def run_evaluation(
             window_size=window_size,
             stride=stride,
             window_batch_size=window_batch_size,
+            band_indices=band_indices,
         )
         meter.update(probs, target, valid_mask, cities=[city])
 
