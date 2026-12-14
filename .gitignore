@@ -1,7 +1,6 @@
 # Data and model artifacts — NEVER commit these
 data/
 outputs/
-models/
 *.pth
 *.ckpt
 *.pt
@@ -23,6 +22,7 @@ dist/
 .idea/
 .vscode/
 .DS_Store
+*.egg-info/
 
 # Logs
 runs/

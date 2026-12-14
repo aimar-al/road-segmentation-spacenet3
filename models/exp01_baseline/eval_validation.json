@@ -1,0 +1,39 @@
+{
+  "experiment": "exp01_baseline",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 25,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.494425,
+      "f1": 0.661693,
+      "precision": 0.638909,
+      "recall": 0.686161
+    },
+    "Khartoum": {
+      "iou": 0.462109,
+      "f1": 0.632113,
+      "precision": 0.622012,
+      "recall": 0.642547
+    },
+    "Las Vegas": {
+      "iou": 0.518271,
+      "f1": 0.682713,
+      "precision": 0.64454,
+      "recall": 0.725691
+    },
+    "Paris": {
+      "iou": 0.418271,
+      "f1": 0.589832,
+      "precision": 0.562332,
+      "recall": 0.620161
+    },
+    "Shanghai": {
+      "iou": 0.490922,
+      "f1": 0.658549,
+      "precision": 0.649024,
+      "recall": 0.668356
+    }
+  }
+}
