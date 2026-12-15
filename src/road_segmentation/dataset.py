@@ -1,7 +1,8 @@
-"""PyTorch Dataset, DataLoader, GPU Gram-Schmidt Pansharpening, and Sliding-Window Inference."""
+"""PyTorch Dataset, DataLoader, GPU VRAM Cache, Gram-Schmidt Pansharpening, and Inference."""
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,18 @@ def load_config(config_path: str | Path) -> dict[str, Any]:
 
     with Path(config_path).open("r", encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def _can_cache_on_vram(min_free_gb: float = 24.0) -> bool:
+    """Check if CUDA is available and has enough free VRAM for dataset caching."""
+    if not torch.cuda.is_available():
+        return False
+    try:
+        free_bytes, _ = torch.cuda.mem_get_info()
+        free_gb = free_bytes / (1024**3)
+        return free_gb >= min_free_gb
+    except Exception:
+        return False
 
 
 @torch.no_grad()
@@ -126,11 +139,11 @@ def prepare_batch_gpu(
     stats: dict[str, list[float]] = NORM_STATS,
     band_indices: list[int] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Move a raw CPU batch to GPU and execute pansharpening + normalization on the fly."""
-    ms = batch["ms"].to(device, non_blocking=True)
-    pan = batch["pan"].to(device, non_blocking=True)
-    masks = batch["mask"].to(device, non_blocking=True)
-    valid_masks = batch["valid_mask"].to(device, non_blocking=True)
+    """Move a raw batch to GPU (no-op if already cached in VRAM) and run pansharp + norm."""
+    ms = batch["ms"].to(device, dtype=torch.float32, non_blocking=True)
+    pan = batch["pan"].to(device, dtype=torch.float32, non_blocking=True)
+    masks = batch["mask"].to(device, dtype=torch.float32, non_blocking=True)
+    valid_masks = batch["valid_mask"].to(device, dtype=torch.float32, non_blocking=True)
 
     sharp = pansharpen_gs_gpu(ms, pan)
     images = normalize_batch_gpu(sharp, valid_masks, stats=stats, band_indices=band_indices)
@@ -144,7 +157,7 @@ def _apply_d4_augmentation(
     valid: np.ndarray,
     rng: np.random.Generator,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Apply identical random dihedral D4 geometric transforms (rot90 + flips)."""
+    """Apply identical random dihedral D4 geometric transforms on NumPy arrays."""
     k = int(rng.integers(0, 4))
     if k > 0:
         ms = np.rot90(ms, k=k, axes=(-2, -1))
@@ -172,8 +185,38 @@ def _apply_d4_augmentation(
     )
 
 
+def _apply_d4_augmentation_torch(
+    ms: torch.Tensor,
+    pan: torch.Tensor,
+    mask: torch.Tensor,
+    valid: torch.Tensor,
+    rng: np.random.Generator,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Apply identical random dihedral D4 geometric transforms on PyTorch tensors (CPU/GPU)."""
+    k = int(rng.integers(0, 4))
+    if k > 0:
+        ms = torch.rot90(ms, k=k, dims=(-2, -1))
+        pan = torch.rot90(pan, k=k, dims=(-2, -1))
+        mask = torch.rot90(mask, k=k, dims=(-2, -1))
+        valid = torch.rot90(valid, k=k, dims=(-2, -1))
+
+    if rng.random() < 0.5:
+        ms = torch.flip(ms, dims=[-1])
+        pan = torch.flip(pan, dims=[-1])
+        mask = torch.flip(mask, dims=[-1])
+        valid = torch.flip(valid, dims=[-1])
+
+    if rng.random() < 0.5:
+        ms = torch.flip(ms, dims=[-2])
+        pan = torch.flip(pan, dims=[-2])
+        mask = torch.flip(mask, dims=[-2])
+        valid = torch.flip(valid, dims=[-2])
+
+    return ms.contiguous(), pan.contiguous(), mask.contiguous(), valid.contiguous()
+
+
 class SpaceNet3PatchDataset(Dataset):
-    """Training dataset extracting aligned 256x256 random crops with road-guided sampling."""
+    """Training dataset extracting aligned 256x256 random crops (with optional VRAM cache)."""
 
     def __init__(
         self,
@@ -186,6 +229,8 @@ class SpaceNet3PatchDataset(Dataset):
         augment: bool = True,
         max_tries: int = 25,
         seed: int = 42,
+        cache_vram: bool = False,
+        min_free_vram_gb: float = 24.0,
     ) -> None:
         if patch_size % SCALE_FACTOR != 0:
             raise ValueError(f"patch_size ({patch_size}) must be divisible by {SCALE_FACTOR}.")
@@ -208,6 +253,61 @@ class SpaceNet3PatchDataset(Dataset):
         if self.df.empty:
             raise ValueError(f"No samples found for split='{split}' in {meta_path}.")
 
+        self.is_cached = False
+        self._vram_cache: list[dict[str, Any]] = []
+
+        if cache_vram:
+            if _can_cache_on_vram(min_free_gb=min_free_vram_gb):
+                t0 = time.perf_counter()
+                device = torch.device("cuda")
+                total_bytes = 0
+                for chip_idx in range(len(self.df)):
+                    row = self.df.iloc[chip_idx]
+                    sample_dir = self.data_dir / str(row["internal:relative_path"])
+
+                    pan_np = tifffile.imread(sample_dir / "pan.tif")
+                    ms_np = tifffile.imread(sample_dir / "ms.tif")
+                    roads_np = tifffile.imread(sample_dir / "roads.tif")
+
+                    pan_t = torch.from_numpy(pan_np.astype(np.int32)).to(device)
+                    ms_t = torch.from_numpy(ms_np.astype(np.int32)).to(device)
+                    roads_t = torch.from_numpy((roads_np > 0).astype(np.uint8)).to(device)
+
+                    road_coords = (
+                        torch.nonzero((roads_t > 0) & (pan_t > 0), as_tuple=False)
+                        if self.p_road > 0.0
+                        else None
+                    )
+                    valid_coords = torch.nonzero(pan_t > 0, as_tuple=False)
+
+                    total_bytes += (
+                        pan_t.numel() * pan_t.element_size()
+                        + ms_t.numel() * ms_t.element_size()
+                        + roads_t.numel() * roads_t.element_size()
+                    )
+                    self._vram_cache.append(
+                        {
+                            "pan": pan_t,
+                            "ms": ms_t,
+                            "roads": roads_t,
+                            "road_coords": road_coords,
+                            "valid_coords": valid_coords,
+                            "city": str(row["ml:city"]),
+                            "chip_id": str(row["internal:relative_path"]),
+                        }
+                    )
+                self.is_cached = True
+                elapsed = time.perf_counter() - t0
+                print(
+                    f"[VRAM Cache] Loaded '{split}' ({len(self._vram_cache)} chips, "
+                    f"{total_bytes / (1024**3):.2f} GB) onto GPU in {elapsed:.1f}s"
+                )
+            else:
+                print(
+                    f"[VRAM Cache] Skipped for '{split}' (CUDA unavailable or < {min_free_vram_gb:.0f} GB free VRAM); "
+                    "falling back to disk."
+                )
+
     def __len__(self) -> int:
         return len(self.df) * self.patches_per_chip
 
@@ -228,7 +328,9 @@ class SpaceNet3PatchDataset(Dataset):
         max_c_ms = ms_w - self.ms_patch_size
         jitter_limit = self.patch_size // 3
 
-        road_coords = np.argwhere((mask > 0) & valid_mask)
+        road_coords = (
+            np.argwhere((mask > 0) & valid_mask) if self.p_road > 0.0 else np.empty((0, 2))
+        )
 
         for _ in range(self.max_tries):
             if len(road_coords) > 0 and rng.random() < self.p_road:
@@ -256,9 +358,90 @@ class SpaceNet3PatchDataset(Dataset):
 
         return 0, 0
 
+    def _sample_aligned_coords_gpu(
+        self,
+        pan_t: torch.Tensor,
+        road_coords: torch.Tensor | None,
+        valid_coords: torch.Tensor,
+        ms_h: int,
+        ms_w: int,
+        rng: np.random.Generator,
+    ) -> tuple[int, int]:
+        max_r_ms = ms_h - self.ms_patch_size
+        max_c_ms = ms_w - self.ms_patch_size
+        jitter_limit = self.patch_size // 3
+        n_roads = int(road_coords.shape[0]) if road_coords is not None else 0
+
+        for _ in range(self.max_tries):
+            if n_roads > 0 and rng.random() < self.p_road:
+                coord = road_coords[int(rng.integers(n_roads))]
+                cy, cx = int(coord[0].item()), int(coord[1].item())
+                jy = int(rng.integers(-jitter_limit, jitter_limit + 1))
+                jx = int(rng.integers(-jitter_limit, jitter_limit + 1))
+                r_ms = int(np.clip((cy - self.patch_size // 2 + jy) // SCALE_FACTOR, 0, max_r_ms))
+                c_ms = int(np.clip((cx - self.patch_size // 2 + jx) // SCALE_FACTOR, 0, max_c_ms))
+            else:
+                r_ms = int(rng.integers(0, max_r_ms + 1))
+                c_ms = int(rng.integers(0, max_c_ms + 1))
+
+            r0 = r_ms * SCALE_FACTOR
+            c0 = c_ms * SCALE_FACTOR
+            patch_pan = pan_t[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size]
+            valid_ratio = float((patch_pan > 0).float().mean().item())
+            if valid_ratio >= self.min_valid_ratio:
+                return r_ms, c_ms
+
+        n_valid = int(valid_coords.shape[0])
+        if n_valid > 0:
+            coord = valid_coords[int(rng.integers(n_valid))]
+            cy, cx = int(coord[0].item()), int(coord[1].item())
+            r_ms = int(np.clip((cy - self.patch_size // 2) // SCALE_FACTOR, 0, max_r_ms))
+            c_ms = int(np.clip((cx - self.patch_size // 2) // SCALE_FACTOR, 0, max_c_ms))
+            return r_ms, c_ms
+
+        return 0, 0
+
     def __getitem__(self, idx: int) -> dict[str, Any]:
         rng = self._get_rng(idx)
         chip_idx = idx // self.patches_per_chip
+
+        if self.is_cached:
+            item = self._vram_cache[chip_idx]
+            pan_t = item["pan"]
+            ms_t = item["ms"]
+            roads_t = item["roads"]
+
+            r_ms, c_ms = self._sample_aligned_coords_gpu(
+                pan_t=pan_t,
+                road_coords=item["road_coords"],
+                valid_coords=item["valid_coords"],
+                ms_h=ms_t.shape[1],
+                ms_w=ms_t.shape[2],
+                rng=rng,
+            )
+
+            r0 = r_ms * SCALE_FACTOR
+            c0 = c_ms * SCALE_FACTOR
+
+            ms_crop = ms_t[:, r_ms : r_ms + self.ms_patch_size, c_ms : c_ms + self.ms_patch_size].float()
+            pan_crop = pan_t[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size].float()
+            mask_crop = roads_t[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size].float()
+            valid_crop = (pan_crop > 0).float()
+
+            if self.augment:
+                ms_crop, pan_crop, mask_crop, valid_crop = _apply_d4_augmentation_torch(
+                    ms_crop, pan_crop, mask_crop, valid_crop, rng
+                )
+
+            return {
+                "ms": ms_crop,
+                "pan": pan_crop.unsqueeze(0),
+                "mask": mask_crop.unsqueeze(0),
+                "valid_mask": valid_crop.unsqueeze(0),
+                "city": item["city"],
+                "chip_id": item["chip_id"],
+            }
+
         row = self.df.iloc[chip_idx]
         sample_dir = self.data_dir / str(row["internal:relative_path"])
 
@@ -278,25 +461,25 @@ class SpaceNet3PatchDataset(Dataset):
         r0 = r_ms * SCALE_FACTOR
         c0 = c_ms * SCALE_FACTOR
 
-        ms_crop = ms[:, r_ms : r_ms + self.ms_patch_size, c_ms : c_ms + self.ms_patch_size]
-        pan_crop = pan[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size]
-        mask_crop = (roads[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size] > 0).astype(
+        ms_crop_np = ms[:, r_ms : r_ms + self.ms_patch_size, c_ms : c_ms + self.ms_patch_size]
+        pan_crop_np = pan[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size]
+        mask_crop_np = (roads[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size] > 0).astype(
             np.float32
         )
-        valid_crop = valid_mask[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size].astype(
+        valid_crop_np = valid_mask[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size].astype(
             np.float32
         )
 
         if self.augment:
-            ms_crop, pan_crop, mask_crop, valid_crop = _apply_d4_augmentation(
-                ms_crop, pan_crop, mask_crop, valid_crop, rng
+            ms_crop_np, pan_crop_np, mask_crop_np, valid_crop_np = _apply_d4_augmentation(
+                ms_crop_np, pan_crop_np, mask_crop_np, valid_crop_np, rng
             )
 
         return {
-            "ms": torch.from_numpy(ms_crop.astype(np.float32)),
-            "pan": torch.from_numpy(pan_crop[None, ...].astype(np.float32)),
-            "mask": torch.from_numpy(mask_crop[None, ...]),
-            "valid_mask": torch.from_numpy(valid_crop[None, ...]),
+            "ms": torch.from_numpy(ms_crop_np.astype(np.float32)),
+            "pan": torch.from_numpy(pan_crop_np[None, ...].astype(np.float32)),
+            "mask": torch.from_numpy(mask_crop_np[None, ...]),
+            "valid_mask": torch.from_numpy(valid_crop_np[None, ...]),
             "city": str(row["ml:city"]),
             "chip_id": str(row["internal:relative_path"]),
         }
@@ -314,6 +497,8 @@ class SpaceNet3GridDataset(Dataset):
         min_valid_ratio: float = 0.50,
         augment: bool = True,
         seed: int = 42,
+        cache_vram: bool = False,
+        min_free_vram_gb: float = 24.0,
     ) -> None:
         if patch_size % SCALE_FACTOR != 0 or stride % SCALE_FACTOR != 0:
             raise ValueError(f"patch_size and stride must be divisible by {SCALE_FACTOR}.")
@@ -334,7 +519,14 @@ class SpaceNet3GridDataset(Dataset):
         if self.df.empty:
             raise ValueError(f"No samples found for split='{split}' in {meta_path}.")
 
+        self.is_cached = bool(cache_vram and _can_cache_on_vram(min_free_gb=min_free_vram_gb))
+        self._vram_cache: list[dict[str, Any]] = []
         self.grid_index: list[tuple[int, int, int]] = []
+
+        t0 = time.perf_counter()
+        device = torch.device("cuda") if self.is_cached else torch.device("cpu")
+        total_bytes = 0
+
         for chip_idx in range(len(self.df)):
             row = self.df.iloc[chip_idx]
             sample_dir = self.data_dir / str(row["internal:relative_path"])
@@ -351,12 +543,38 @@ class SpaceNet3GridDataset(Dataset):
                     if patch_valid.mean() >= self.min_valid_ratio:
                         self.grid_index.append((chip_idx, r0 // SCALE_FACTOR, c0 // SCALE_FACTOR))
 
+            if self.is_cached:
+                ms = tifffile.imread(sample_dir / "ms.tif")
+                roads = tifffile.imread(sample_dir / "roads.tif")
+                pan_t = torch.from_numpy(pan.astype(np.int32)).to(device)
+                ms_t = torch.from_numpy(ms.astype(np.int32)).to(device)
+                roads_t = torch.from_numpy((roads > 0).astype(np.uint8)).to(device)
+                total_bytes += (
+                    pan_t.numel() * pan_t.element_size()
+                    + ms_t.numel() * ms_t.element_size()
+                    + roads_t.numel() * roads_t.element_size()
+                )
+                self._vram_cache.append(
+                    {
+                        "pan": pan_t,
+                        "ms": ms_t,
+                        "roads": roads_t,
+                        "city": str(row["ml:city"]),
+                        "chip_id": str(row["internal:relative_path"]),
+                    }
+                )
+
         self._call_counts: dict[int, int] = {}
         avg_per_chip = len(self.grid_index) / max(1, len(self.df))
+        cache_msg = (
+            f" | VRAM cached ({total_bytes / (1024**3):.2f} GB in {time.perf_counter() - t0:.1f}s)"
+            if self.is_cached
+            else ""
+        )
         print(
             f"[GridDataset] split='{split}' | chips={len(self.df)} | "
             f"patch={self.patch_size}, stride={self.stride} | "
-            f"valid_patches={len(self.grid_index):,} (avg {avg_per_chip:.1f}/chip)"
+            f"valid_patches={len(self.grid_index):,} (avg {avg_per_chip:.1f}/chip){cache_msg}"
         )
 
     def __len__(self) -> int:
@@ -374,6 +592,30 @@ class SpaceNet3GridDataset(Dataset):
     def __getitem__(self, idx: int) -> dict[str, Any]:
         rng = self._get_rng(idx)
         chip_idx, r_ms, c_ms = self.grid_index[idx]
+        r0 = r_ms * SCALE_FACTOR
+        c0 = c_ms * SCALE_FACTOR
+
+        if self.is_cached:
+            item = self._vram_cache[chip_idx]
+            ms_crop = item["ms"][:, r_ms : r_ms + self.ms_patch_size, c_ms : c_ms + self.ms_patch_size].float()
+            pan_crop = item["pan"][r0 : r0 + self.patch_size, c0 : c0 + self.patch_size].float()
+            mask_crop = item["roads"][r0 : r0 + self.patch_size, c0 : c0 + self.patch_size].float()
+            valid_crop = (pan_crop > 0).float()
+
+            if self.augment:
+                ms_crop, pan_crop, mask_crop, valid_crop = _apply_d4_augmentation_torch(
+                    ms_crop, pan_crop, mask_crop, valid_crop, rng
+                )
+
+            return {
+                "ms": ms_crop,
+                "pan": pan_crop.unsqueeze(0),
+                "mask": mask_crop.unsqueeze(0),
+                "valid_mask": valid_crop.unsqueeze(0),
+                "city": item["city"],
+                "chip_id": item["chip_id"],
+            }
+
         row = self.df.iloc[chip_idx]
         sample_dir = self.data_dir / str(row["internal:relative_path"])
 
@@ -381,26 +623,23 @@ class SpaceNet3GridDataset(Dataset):
         ms = tifffile.imread(sample_dir / "ms.tif")
         roads = tifffile.imread(sample_dir / "roads.tif")
 
-        r0 = r_ms * SCALE_FACTOR
-        c0 = c_ms * SCALE_FACTOR
-
-        ms_crop = ms[:, r_ms : r_ms + self.ms_patch_size, c_ms : c_ms + self.ms_patch_size]
-        pan_crop = pan[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size]
-        mask_crop = (roads[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size] > 0).astype(
+        ms_crop_np = ms[:, r_ms : r_ms + self.ms_patch_size, c_ms : c_ms + self.ms_patch_size]
+        pan_crop_np = pan[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size]
+        mask_crop_np = (roads[r0 : r0 + self.patch_size, c0 : c0 + self.patch_size] > 0).astype(
             np.float32
         )
-        valid_crop = (pan_crop > 0).astype(np.float32)
+        valid_crop_np = (pan_crop_np > 0).astype(np.float32)
 
         if self.augment:
-            ms_crop, pan_crop, mask_crop, valid_crop = _apply_d4_augmentation(
-                ms_crop, pan_crop, mask_crop, valid_crop, rng
+            ms_crop_np, pan_crop_np, mask_crop_np, valid_crop_np = _apply_d4_augmentation(
+                ms_crop_np, pan_crop_np, mask_crop_np, valid_crop_np, rng
             )
 
         return {
-            "ms": torch.from_numpy(ms_crop.astype(np.float32)),
-            "pan": torch.from_numpy(pan_crop[None, ...].astype(np.float32)),
-            "mask": torch.from_numpy(mask_crop[None, ...]),
-            "valid_mask": torch.from_numpy(valid_crop[None, ...]),
+            "ms": torch.from_numpy(ms_crop_np.astype(np.float32)),
+            "pan": torch.from_numpy(pan_crop_np[None, ...].astype(np.float32)),
+            "mask": torch.from_numpy(mask_crop_np[None, ...]),
+            "valid_mask": torch.from_numpy(valid_crop_np[None, ...]),
             "city": str(row["ml:city"]),
             "chip_id": str(row["internal:relative_path"]),
         }
@@ -409,7 +648,13 @@ class SpaceNet3GridDataset(Dataset):
 class SpaceNet3FullChipDataset(Dataset):
     """Evaluation dataset returning full chips (any HxW resolution) for sliding-window inference."""
 
-    def __init__(self, data_root: str | Path, split: str = "validation") -> None:
+    def __init__(
+        self,
+        data_root: str | Path,
+        split: str = "validation",
+        cache_vram: bool = False,
+        min_free_vram_gb: float = 12.0,
+    ) -> None:
         self.data_root = Path(data_root)
         self.data_dir = self.data_root / "DATA"
         self.split = split
@@ -420,10 +665,63 @@ class SpaceNet3FullChipDataset(Dataset):
         if self.df.empty:
             raise ValueError(f"No samples found for split='{split}' in {meta_path}.")
 
+        self.is_cached = False
+        self._vram_cache: list[dict[str, Any]] = []
+
+        if cache_vram and _can_cache_on_vram(min_free_gb=min_free_vram_gb):
+            t0 = time.perf_counter()
+            device = torch.device("cuda")
+            total_bytes = 0
+            for idx in range(len(self.df)):
+                row = self.df.iloc[idx]
+                sample_dir = self.data_dir / str(row["internal:relative_path"])
+
+                pan = tifffile.imread(sample_dir / "pan.tif")
+                ms = tifffile.imread(sample_dir / "ms.tif")
+                roads = tifffile.imread(sample_dir / "roads.tif")
+
+                pan_t = torch.from_numpy(pan.astype(np.int32)).to(device)
+                ms_t = torch.from_numpy(ms.astype(np.int32)).to(device)
+                roads_t = torch.from_numpy((roads > 0).astype(np.uint8)).to(device)
+
+                total_bytes += (
+                    pan_t.numel() * pan_t.element_size()
+                    + ms_t.numel() * ms_t.element_size()
+                    + roads_t.numel() * roads_t.element_size()
+                )
+                self._vram_cache.append(
+                    {
+                        "ms": ms_t,
+                        "pan": pan_t,
+                        "roads": roads_t,
+                        "city": str(row["ml:city"]),
+                        "chip_id": str(row["internal:relative_path"]),
+                        "valid_frac": float(row["ml:valid_frac"]),
+                    }
+                )
+            self.is_cached = True
+            print(
+                f"[VRAM Cache] Loaded '{split}' ({len(self._vram_cache)} chips, "
+                f"{total_bytes / (1024**3):.2f} GB) onto GPU in {time.perf_counter() - t0:.1f}s"
+            )
+
     def __len__(self) -> int:
         return len(self.df)
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
+        if self.is_cached:
+            item = self._vram_cache[idx]
+            pan_f = item["pan"].float()
+            return {
+                "ms": item["ms"].float(),
+                "pan": pan_f.unsqueeze(0),
+                "mask": item["roads"].float().unsqueeze(0),
+                "valid_mask": (pan_f > 0).float().unsqueeze(0),
+                "city": item["city"],
+                "chip_id": item["chip_id"],
+                "valid_frac": item["valid_frac"],
+            }
+
         row = self.df.iloc[idx]
         sample_dir = self.data_dir / str(row["internal:relative_path"])
 
@@ -526,11 +824,12 @@ def build_dataloaders(cfg: dict[str, Any]) -> dict[str, DataLoader]:
     patch_size = int(data_cfg.get("patch_size", 256))
     num_workers = int(loader_cfg.get("num_workers", 4))
     pin_memory = bool(loader_cfg.get("pin_memory", True))
+    cache_vram = bool(loader_cfg.get("cache_vram", True))
     seed = int(cfg.get("seed", 42))
 
     sampling_mode = str(data_cfg.get("sampling_mode", "random")).lower()
     if sampling_mode == "grid":
-        train_ds: Dataset = SpaceNet3GridDataset(
+        train_ds: Any = SpaceNet3GridDataset(
             data_root=data_root,
             split="train",
             patch_size=patch_size,
@@ -538,6 +837,8 @@ def build_dataloaders(cfg: dict[str, Any]) -> dict[str, DataLoader]:
             min_valid_ratio=float(data_cfg.get("min_valid_ratio", 0.50)),
             augment=bool(data_cfg.get("augment", True)),
             seed=seed,
+            cache_vram=cache_vram,
+            min_free_vram_gb=24.0,
         )
     else:
         train_ds = SpaceNet3PatchDataset(
@@ -549,27 +850,45 @@ def build_dataloaders(cfg: dict[str, Any]) -> dict[str, DataLoader]:
             min_valid_ratio=float(data_cfg.get("min_valid_ratio", 0.50)),
             augment=bool(data_cfg.get("augment", True)),
             seed=seed,
+            cache_vram=cache_vram,
+            min_free_vram_gb=24.0,
         )
 
-    val_ds = SpaceNet3FullChipDataset(data_root=data_root, split="validation")
-    test_ds = SpaceNet3FullChipDataset(data_root=data_root, split="test")
+    val_ds = SpaceNet3FullChipDataset(
+        data_root=data_root,
+        split="validation",
+        cache_vram=cache_vram,
+        min_free_vram_gb=12.0,
+    )
+    test_ds = SpaceNet3FullChipDataset(
+        data_root=data_root,
+        split="test",
+        cache_vram=False,
+    )
+
+    # PyTorch DataLoader requires num_workers=0 and pin_memory=False when tensors live in VRAM
+    train_workers = 0 if getattr(train_ds, "is_cached", False) else num_workers
+    train_pin = False if getattr(train_ds, "is_cached", False) else pin_memory
+
+    val_workers = 0 if getattr(val_ds, "is_cached", False) else min(2, num_workers)
+    val_pin = False if getattr(val_ds, "is_cached", False) else pin_memory
 
     train_loader = DataLoader(
         train_ds,
         batch_size=int(loader_cfg.get("train_batch_size", 32)),
         shuffle=True,
-        num_workers=num_workers,
-        pin_memory=pin_memory,
+        num_workers=train_workers,
+        pin_memory=train_pin,
         drop_last=True,
-        persistent_workers=num_workers > 0,
+        persistent_workers=train_workers > 0,
     )
 
     val_loader = DataLoader(
         val_ds,
         batch_size=1,
         shuffle=False,
-        num_workers=min(2, num_workers),
-        pin_memory=pin_memory,
+        num_workers=val_workers,
+        pin_memory=val_pin,
     )
 
     test_loader = DataLoader(
