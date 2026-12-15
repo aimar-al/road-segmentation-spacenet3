@@ -51,9 +51,10 @@ Este documento define la hoja de ruta experimental del proyecto. En lugar de rea
 Los experimentos `exp01`–`exp05` muestran un techo consistente en torno a **IoU ≈ 0.491–0.494**, con una caída acusada en entornos urbanos densos y arbolados (**París ≈ 0.414–0.422**) frente a zonas abiertas (**Las Vegas ≈ 0.514–0.519**). Los siguientes bloques atacan de forma secuencial las causas teóricas de este límite:
 
 ### 6. `exp06_arch_context` — Ampliación de Campo Receptivo y Contexto Multi-Escala
-- **Configuración:** Manteniendo las 8 bandas, pérdida `BCE + Dice` y muestreo uniforme (`p_road: 0.00`), sustituimos `U-Net/LinkNet + ResNet34` ($256 \times 256$) por **`DeepLabV3+` (con módulo ASPP)** o **`UPerNet` + `ConvNeXt-Small`**, ampliando el tamaño de parche a **`384 × 384` (o `512 × 512`)**.
+- **Configuración:** Manteniendo las 8 bandas, pérdida `BCE + Dice` y muestreo uniforme (`p_road: 0.00`), mantenemos `U-Net + ResNet34` ($256 \times 256$) ampliando el tamaño de parche a **`384 × 384` (o `512 × 512`)**.
 - **Justificación teórica:** Las carreteras son estructuras topológicas continuas que en ciudades como París o Shanghái sufren oclusiones frecuentes por copas de árboles y sombras de edificios. Las convoluciones locales $3 \times 3$ en parches de $256 \times 256$ ($79 \times 79\text{ m}$) carecen de contexto de manzana suficiente para interpolar tramos ocultos; las convoluciones dilatadas multi-escala (ASPP) y los *kernels* $7 \times 7$ amplían el campo receptivo efectivo.
 - **Criterio de decisión:** Si supera el `val_IoU` de `0.4944` (especialmente en París y Shanghái), pasa a ser la arquitectura base para los siguientes pasos.
+- **Resultado en validación:** **IoU Global = 0.4850** | F1 = 0.6532 | Precision = 0.6332 | Recall = 0.6688.
 
 ### 7. `exp07_frozen_warmup` — Estabilización del *Transfer Learning* Multiespectral
 - **Configuración:** Sobre la mejor arquitectura del paso anterior, aplicar un entrenamiento en **dos fases**:
@@ -66,7 +67,8 @@ Los experimentos `exp01`–`exp05` muestran un techo consistente en torno a **Io
 - **Configuración:** Sin reentrenar el mejor modelo obtenido, realizar en inferencia:
   1. Búsqueda del umbral de binarización óptimo $\tau \in [0.35, 0.55]$ sobre `validation` (en lugar del `0.50` por defecto).
   2. Promediado de probabilidades mediante **TTA con transformaciones del grupo diedral $D_4$** (original + volteos horizontal/vertical y rotación de $90^\circ$) junto con filtrado morfológico de componentes conexas pequeñas.
-- **Justificación teórica:** Con un desbalanceo del 94 % fondo / 6 % carretera, el umbral `0.50` no maximiza necesariamente la métrica no lineal $\text{IoU} = \frac{TP}{TP + FP + FN}$. Además, promediar predicciones bajo simetrías geométricas reduce la varianza del estimador y elimina falsos positivos aislados en los bordes de las ventanas deslizantes.
+- **Justificación teórica:** Con un desbalanceo del 94 % fondo / 6 % carretera, el umbral `0.50` no maximiza necesariamente la métrica no lineal $\text{IoU} = \frac{TP}{TP + FP + FN}$. Además, promediar predicciones bajo simetrías geométricas reduce la varianza del estimador y elimina falsos positivo
+s aislados en los bordes de las ventanas deslizantes.
 - **Criterio de decisión:** Fijar el mejor $\tau$ y configuración de TTA en `validation` y ejecutar la **evaluación final única sobre el conjunto `test`**.
 
 ### 9. `exp09_loco_khartoum` — Generalización Geográfica (*Leave-One-City-Out*)

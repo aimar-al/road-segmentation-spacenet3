@@ -1,0 +1,47 @@
+# Experiment 06: Spatial Context Ablation — U-Net + ResNet34 with 512x512 patches
+# Directly comparable to exp01_baseline: same architecture (U-Net + ResNet34),
+# same total pixels/epoch (1x512^2 == 4x256^2), and same optimization steps (4,525).
+experiment_name: exp06_unet_patch512
+seed: 42
+output_dir: models/exp06_unet_patch512
+
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  patch_size: 512
+  patches_per_chip: 1
+  p_road: 0.00
+  min_valid_ratio: 0.50
+  augment: true
+
+dataloader:
+  train_batch_size: 8
+  num_workers: 4
+  pin_memory: true
+
+inference:
+  window_size: 512
+  stride: 384
+  window_batch_size: 8
+  threshold: 0.50
+
+model:
+  architecture: unet
+  encoder: resnet34
+  encoder_weights: imagenet
+  in_channels: 8
+  classes: 1
+
+training:
+  epochs: 25
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
