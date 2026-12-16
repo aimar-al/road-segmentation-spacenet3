@@ -1,0 +1,39 @@
+{
+  "experiment": "10_enc_unet_convnext_s",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 9,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.44719,
+      "f1": 0.618011,
+      "precision": 0.621141,
+      "recall": 0.614912
+    },
+    "Khartoum": {
+      "iou": 0.409102,
+      "f1": 0.580656,
+      "precision": 0.615055,
+      "recall": 0.549902
+    },
+    "Las Vegas": {
+      "iou": 0.482786,
+      "f1": 0.651187,
+      "precision": 0.614181,
+      "recall": 0.692939
+    },
+    "Paris": {
+      "iou": 0.367003,
+      "f1": 0.536945,
+      "precision": 0.496116,
+      "recall": 0.585097
+    },
+    "Shanghai": {
+      "iou": 0.432386,
+      "f1": 0.603729,
+      "precision": 0.655685,
+      "recall": 0.559402
+    }
+  }
+}

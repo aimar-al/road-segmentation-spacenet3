@@ -1,0 +1,39 @@
+{
+  "experiment": "02_dec_deeplabv3plus_r34",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 8,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.440984,
+      "f1": 0.61206,
+      "precision": 0.585161,
+      "recall": 0.64155
+    },
+    "Khartoum": {
+      "iou": 0.392965,
+      "f1": 0.564214,
+      "precision": 0.551078,
+      "recall": 0.577991
+    },
+    "Las Vegas": {
+      "iou": 0.473467,
+      "f1": 0.642657,
+      "precision": 0.604477,
+      "recall": 0.685986
+    },
+    "Paris": {
+      "iou": 0.361539,
+      "f1": 0.531074,
+      "precision": 0.514045,
+      "recall": 0.54927
+    },
+    "Shanghai": {
+      "iou": 0.43454,
+      "f1": 0.605824,
+      "precision": 0.584443,
+      "recall": 0.62883
+    }
+  }
+}

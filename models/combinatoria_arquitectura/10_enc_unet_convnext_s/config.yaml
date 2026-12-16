@@ -1,0 +1,41 @@
+experiment_name: 10_enc_unet_convnext_s
+seed: 42
+output_dir: models/combinatoria_arquitectura/10_enc_unet_convnext_s
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  sampling_mode: random
+  patch_size: 256
+  patches_per_chip: 4
+  p_road: 0.0
+  min_valid_ratio: 0.5
+  augment: true
+dataloader:
+  train_batch_size: 32
+  num_workers: 4
+  pin_memory: true
+  cache_vram: true
+inference:
+  window_size: 256
+  stride: 192
+  window_batch_size: 16
+  threshold: 0.5
+model:
+  architecture: unet
+  encoder: tu-convnext_small
+  encoder_weights: true
+  in_channels: 8
+  classes: 1
+training:
+  max_steps: 4525
+  eval_every_steps: 181
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
