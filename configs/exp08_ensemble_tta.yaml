@@ -1,0 +1,17 @@
+# Experiment 08: CNN + Transformer Ensemble with 4-view TTA & Threshold Calibration
+experiment_name: exp08_ensemble_tta
+output_dir: models/exp08_ensemble_tta
+
+data:
+  root_dir: data/raw/spacenet3
+
+ensemble:
+  tta: true
+  thresholds: [0.35, 0.40, 0.45, 0.50, 0.55]
+  models:
+    - exp_dir: models/exp01_baseline
+      checkpoint: best_model.pt
+      weight: 0.60
+    - exp_dir: models/combinatoria_arquitectura/12_trf_segformer_b3
+      checkpoint: best_model.pt
+      weight: 0.40

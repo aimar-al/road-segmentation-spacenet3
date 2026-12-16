@@ -1,0 +1,39 @@
+{
+  "experiment": "exp07_frozen_warmup",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 18,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.480084,
+      "f1": 0.648725,
+      "precision": 0.64481,
+      "recall": 0.652689
+    },
+    "Khartoum": {
+      "iou": 0.442491,
+      "f1": 0.613509,
+      "precision": 0.635702,
+      "recall": 0.592814
+    },
+    "Las Vegas": {
+      "iou": 0.501598,
+      "f1": 0.668085,
+      "precision": 0.656804,
+      "recall": 0.679761
+    },
+    "Paris": {
+      "iou": 0.409617,
+      "f1": 0.581174,
+      "precision": 0.571878,
+      "recall": 0.590778
+    },
+    "Shanghai": {
+      "iou": 0.480083,
+      "f1": 0.648724,
+      "precision": 0.644663,
+      "recall": 0.652836
+    }
+  }
+}

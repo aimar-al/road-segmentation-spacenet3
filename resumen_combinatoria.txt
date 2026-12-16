@@ -1,0 +1,1012 @@
+Experimento                  | Arch          | Encoder        | Ep |    IoU |     F1 |   Prec |    Rec |     LV |  Paris |  Shang |  Khart
+------------------------------------------------------------------------------------------------------------------------------------------
+12_trf_segformer_b3          | segformer     | mit_b3         | 16 | 0.4735 | 0.6427 | 0.6635 | 0.6231 | 0.4959 | 0.3995 | 0.4709 | 0.4420
+08_enc_unet_effnet_b4        | unet          | efficientnet-b4 | 11 | 0.4691 | 0.6386 | 0.6516 | 0.6261 | 0.4956 | 0.3939 | 0.4639 | 0.4316
+11_trf_segformer_b2          | segformer     | mit_b2         | 18 | 0.4634 | 0.6333 | 0.6564 | 0.6119 | 0.4872 | 0.3917 | 0.4612 | 0.4250
+06_enc_unet_resnext50        | unet          | resnext50_32x4d | 13 | 0.4626 | 0.6325 | 0.6309 | 0.6342 | 0.4932 | 0.3855 | 0.4531 | 0.4216
+07_enc_unet_densenet121      | unet          | densenet121    | 14 | 0.4602 | 0.6304 | 0.5982 | 0.6662 | 0.4881 | 0.3835 | 0.4492 | 0.4384
+01_dec_unetplusplus_r34      | unetplusplus  | resnet34       |  9 | 0.4566 | 0.6270 | 0.6060 | 0.6494 | 0.4885 | 0.3615 | 0.4512 | 0.4171
+05_dec_fpn_r34               | fpn           | resnet34       |  9 | 0.4534 | 0.6239 | 0.6196 | 0.6282 | 0.4844 | 0.3454 | 0.4489 | 0.4123
+09_enc_unet_convnext_t       | unet          | tu-convnext_tiny | 13 | 0.4473 | 0.6181 | 0.6315 | 0.6053 | 0.4772 | 0.3695 | 0.4423 | 0.3997
+10_enc_unet_convnext_s       | unet          | tu-convnext_small |  9 | 0.4472 | 0.6180 | 0.6211 | 0.6149 | 0.4828 | 0.3670 | 0.4324 | 0.4091
+03_dec_upernet_r34           | upernet       | resnet34       | 15 | 0.4465 | 0.6173 | 0.6351 | 0.6005 | 0.4799 | 0.3563 | 0.4319 | 0.4181
+02_dec_deeplabv3plus_r34     | deeplabv3plus | resnet34       |  8 | 0.4410 | 0.6121 | 0.5852 | 0.6415 | 0.4735 | 0.3615 | 0.4345 | 0.3930
+04_dec_manet_r34             | manet         | resnet34       |  1 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000
+
+=== CONFIGS & JSON ===
+
+--- models/combinatoria_arquitectura/01_dec_unetplusplus_r34 ---
+{
+  "experiment": "01_dec_unetplusplus_r34",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 9,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.456629,
+      "f1": 0.626967,
+      "precision": 0.605988,
+      "recall": 0.64945
+    },
+    "Khartoum": {
+      "iou": 0.417076,
+      "f1": 0.588643,
+      "precision": 0.586296,
+      "recall": 0.59101
+    },
+    "Las Vegas": {
+      "iou": 0.48846,
+      "f1": 0.65633,
+      "precision": 0.624961,
+      "recall": 0.691013
+    },
+    "Paris": {
+      "iou": 0.361454,
+      "f1": 0.530982,
+      "precision": 0.483596,
+      "recall": 0.588664
+    },
+    "Shanghai": {
+      "iou": 0.451212,
+      "f1": 0.621842,
+      "precision": 0.610285,
+      "recall": 0.633844
+    }
+  }
+}
+experiment_name: 01_dec_unetplusplus_r34
+seed: 42
+output_dir: models/combinatoria_arquitectura/01_dec_unetplusplus_r34
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  sampling_mode: random
+  patch_size: 256
+  patches_per_chip: 4
+  p_road: 0.0
+  min_valid_ratio: 0.5
+  augment: true
+dataloader:
+  train_batch_size: 32
+  num_workers: 4
+  pin_memory: true
+  cache_vram: true
+inference:
+  window_size: 256
+  stride: 192
+  window_batch_size: 16
+  threshold: 0.5
+model:
+  architecture: unetplusplus
+  encoder: resnet34
+  encoder_weights: imagenet
+  in_channels: 8
+  classes: 1
+training:
+  max_steps: 4525
+  eval_every_steps: 181
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
+
+
+--- models/combinatoria_arquitectura/02_dec_deeplabv3plus_r34 ---
+{
+  "experiment": "02_dec_deeplabv3plus_r34",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 8,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.440984,
+      "f1": 0.61206,
+      "precision": 0.585161,
+      "recall": 0.64155
+    },
+    "Khartoum": {
+      "iou": 0.392965,
+      "f1": 0.564214,
+      "precision": 0.551078,
+      "recall": 0.577991
+    },
+    "Las Vegas": {
+      "iou": 0.473467,
+      "f1": 0.642657,
+      "precision": 0.604477,
+      "recall": 0.685986
+    },
+    "Paris": {
+      "iou": 0.361539,
+      "f1": 0.531074,
+      "precision": 0.514045,
+      "recall": 0.54927
+    },
+    "Shanghai": {
+      "iou": 0.43454,
+      "f1": 0.605824,
+      "precision": 0.584443,
+      "recall": 0.62883
+    }
+  }
+}
+experiment_name: 02_dec_deeplabv3plus_r34
+seed: 42
+output_dir: models/combinatoria_arquitectura/02_dec_deeplabv3plus_r34
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  sampling_mode: random
+  patch_size: 256
+  patches_per_chip: 4
+  p_road: 0.0
+  min_valid_ratio: 0.5
+  augment: true
+dataloader:
+  train_batch_size: 32
+  num_workers: 4
+  pin_memory: true
+  cache_vram: true
+inference:
+  window_size: 256
+  stride: 192
+  window_batch_size: 16
+  threshold: 0.5
+model:
+  architecture: deeplabv3plus
+  encoder: resnet34
+  encoder_weights: imagenet
+  in_channels: 8
+  classes: 1
+training:
+  max_steps: 4525
+  eval_every_steps: 181
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
+
+
+--- models/combinatoria_arquitectura/03_dec_upernet_r34 ---
+{
+  "experiment": "03_dec_upernet_r34",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 15,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.446464,
+      "f1": 0.617318,
+      "precision": 0.635075,
+      "recall": 0.600528
+    },
+    "Khartoum": {
+      "iou": 0.418074,
+      "f1": 0.589637,
+      "precision": 0.59301,
+      "recall": 0.586302
+    },
+    "Las Vegas": {
+      "iou": 0.479854,
+      "f1": 0.648516,
+      "precision": 0.632268,
+      "recall": 0.665621
+    },
+    "Paris": {
+      "iou": 0.35628,
+      "f1": 0.525378,
+      "precision": 0.568659,
+      "recall": 0.488219
+    },
+    "Shanghai": {
+      "iou": 0.431933,
+      "f1": 0.603287,
+      "precision": 0.66475,
+      "recall": 0.552228
+    }
+  }
+}
+experiment_name: 03_dec_upernet_r34
+seed: 42
+output_dir: models/combinatoria_arquitectura/03_dec_upernet_r34
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  sampling_mode: random
+  patch_size: 256
+  patches_per_chip: 4
+  p_road: 0.0
+  min_valid_ratio: 0.5
+  augment: true
+dataloader:
+  train_batch_size: 32
+  num_workers: 4
+  pin_memory: true
+  cache_vram: true
+inference:
+  window_size: 256
+  stride: 192
+  window_batch_size: 16
+  threshold: 0.5
+model:
+  architecture: upernet
+  encoder: resnet34
+  encoder_weights: imagenet
+  in_channels: 8
+  classes: 1
+training:
+  max_steps: 4525
+  eval_every_steps: 181
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
+
+
+--- models/combinatoria_arquitectura/04_dec_manet_r34 ---
+{
+  "experiment": "04_dec_manet_r34",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 1,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.0,
+      "f1": 0.0,
+      "precision": 0.0,
+      "recall": 0.0
+    },
+    "Khartoum": {
+      "iou": 0.0,
+      "f1": 0.0,
+      "precision": 0.0,
+      "recall": 0.0
+    },
+    "Las Vegas": {
+      "iou": 0.0,
+      "f1": 0.0,
+      "precision": 0.0,
+      "recall": 0.0
+    },
+    "Paris": {
+      "iou": 0.0,
+      "f1": 0.0,
+      "precision": 0.0,
+      "recall": 0.0
+    },
+    "Shanghai": {
+      "iou": 0.0,
+      "f1": 0.0,
+      "precision": 0.0,
+      "recall": 0.0
+    }
+  }
+}
+experiment_name: 04_dec_manet_r34
+seed: 42
+output_dir: models/combinatoria_arquitectura/04_dec_manet_r34
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  sampling_mode: random
+  patch_size: 256
+  patches_per_chip: 4
+  p_road: 0.0
+  min_valid_ratio: 0.5
+  augment: true
+dataloader:
+  train_batch_size: 32
+  num_workers: 4
+  pin_memory: true
+  cache_vram: true
+inference:
+  window_size: 256
+  stride: 192
+  window_batch_size: 16
+  threshold: 0.5
+model:
+  architecture: manet
+  encoder: resnet34
+  encoder_weights: imagenet
+  in_channels: 8
+  classes: 1
+training:
+  max_steps: 4525
+  eval_every_steps: 181
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
+
+
+--- models/combinatoria_arquitectura/05_dec_fpn_r34 ---
+{
+  "experiment": "05_dec_fpn_r34",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 9,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.453368,
+      "f1": 0.623886,
+      "precision": 0.619638,
+      "recall": 0.628193
+    },
+    "Khartoum": {
+      "iou": 0.412314,
+      "f1": 0.583884,
+      "precision": 0.591861,
+      "recall": 0.576119
+    },
+    "Las Vegas": {
+      "iou": 0.484385,
+      "f1": 0.652641,
+      "precision": 0.62189,
+      "recall": 0.686591
+    },
+    "Paris": {
+      "iou": 0.345441,
+      "f1": 0.513498,
+      "precision": 0.531626,
+      "recall": 0.496566
+    },
+    "Shanghai": {
+      "iou": 0.44887,
+      "f1": 0.619614,
+      "precision": 0.638051,
+      "recall": 0.602213
+    }
+  }
+}
+experiment_name: 05_dec_fpn_r34
+seed: 42
+output_dir: models/combinatoria_arquitectura/05_dec_fpn_r34
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  sampling_mode: random
+  patch_size: 256
+  patches_per_chip: 4
+  p_road: 0.0
+  min_valid_ratio: 0.5
+  augment: true
+dataloader:
+  train_batch_size: 32
+  num_workers: 4
+  pin_memory: true
+  cache_vram: true
+inference:
+  window_size: 256
+  stride: 192
+  window_batch_size: 16
+  threshold: 0.5
+model:
+  architecture: fpn
+  encoder: resnet34
+  encoder_weights: imagenet
+  in_channels: 8
+  classes: 1
+training:
+  max_steps: 4525
+  eval_every_steps: 181
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
+
+
+--- models/combinatoria_arquitectura/06_enc_unet_resnext50 ---
+{
+  "experiment": "06_enc_unet_resnext50",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 13,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.462568,
+      "f1": 0.632542,
+      "precision": 0.630931,
+      "recall": 0.634161
+    },
+    "Khartoum": {
+      "iou": 0.421644,
+      "f1": 0.593178,
+      "precision": 0.628307,
+      "recall": 0.561769
+    },
+    "Las Vegas": {
+      "iou": 0.493193,
+      "f1": 0.660588,
+      "precision": 0.624727,
+      "recall": 0.700817
+    },
+    "Paris": {
+      "iou": 0.385542,
+      "f1": 0.556521,
+      "precision": 0.563911,
+      "recall": 0.549323
+    },
+    "Shanghai": {
+      "iou": 0.453123,
+      "f1": 0.623654,
+      "precision": 0.648944,
+      "recall": 0.600262
+    }
+  }
+}
+experiment_name: 06_enc_unet_resnext50
+seed: 42
+output_dir: models/combinatoria_arquitectura/06_enc_unet_resnext50
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  sampling_mode: random
+  patch_size: 256
+  patches_per_chip: 4
+  p_road: 0.0
+  min_valid_ratio: 0.5
+  augment: true
+dataloader:
+  train_batch_size: 32
+  num_workers: 4
+  pin_memory: true
+  cache_vram: true
+inference:
+  window_size: 256
+  stride: 192
+  window_batch_size: 16
+  threshold: 0.5
+model:
+  architecture: unet
+  encoder: resnext50_32x4d
+  encoder_weights: imagenet
+  in_channels: 8
+  classes: 1
+training:
+  max_steps: 4525
+  eval_every_steps: 181
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
+
+
+--- models/combinatoria_arquitectura/07_enc_unet_densenet121 ---
+{
+  "experiment": "07_enc_unet_densenet121",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 14,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.46025,
+      "f1": 0.630371,
+      "precision": 0.598231,
+      "recall": 0.666161
+    },
+    "Khartoum": {
+      "iou": 0.438381,
+      "f1": 0.609548,
+      "precision": 0.589726,
+      "recall": 0.630749
+    },
+    "Las Vegas": {
+      "iou": 0.488076,
+      "f1": 0.655982,
+      "precision": 0.610019,
+      "recall": 0.709437
+    },
+    "Paris": {
+      "iou": 0.383536,
+      "f1": 0.554429,
+      "precision": 0.518651,
+      "recall": 0.595509
+    },
+    "Shanghai": {
+      "iou": 0.449157,
+      "f1": 0.619887,
+      "precision": 0.598994,
+      "recall": 0.64229
+    }
+  }
+}
+experiment_name: 07_enc_unet_densenet121
+seed: 42
+output_dir: models/combinatoria_arquitectura/07_enc_unet_densenet121
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  sampling_mode: random
+  patch_size: 256
+  patches_per_chip: 4
+  p_road: 0.0
+  min_valid_ratio: 0.5
+  augment: true
+dataloader:
+  train_batch_size: 32
+  num_workers: 4
+  pin_memory: true
+  cache_vram: true
+inference:
+  window_size: 256
+  stride: 192
+  window_batch_size: 16
+  threshold: 0.5
+model:
+  architecture: unet
+  encoder: densenet121
+  encoder_weights: imagenet
+  in_channels: 8
+  classes: 1
+training:
+  max_steps: 4525
+  eval_every_steps: 181
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
+
+
+--- models/combinatoria_arquitectura/08_enc_unet_effnet_b4 ---
+{
+  "experiment": "08_enc_unet_effnet_b4",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 11,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.469086,
+      "f1": 0.638609,
+      "precision": 0.651618,
+      "recall": 0.62611
+    },
+    "Khartoum": {
+      "iou": 0.431609,
+      "f1": 0.60297,
+      "precision": 0.622497,
+      "recall": 0.584632
+    },
+    "Las Vegas": {
+      "iou": 0.495645,
+      "f1": 0.662784,
+      "precision": 0.654552,
+      "recall": 0.671226
+    },
+    "Paris": {
+      "iou": 0.393878,
+      "f1": 0.565154,
+      "precision": 0.593277,
+      "recall": 0.539577
+    },
+    "Shanghai": {
+      "iou": 0.463875,
+      "f1": 0.633763,
+      "precision": 0.66605,
+      "recall": 0.604462
+    }
+  }
+}
+experiment_name: 08_enc_unet_effnet_b4
+seed: 42
+output_dir: models/combinatoria_arquitectura/08_enc_unet_effnet_b4
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  sampling_mode: random
+  patch_size: 256
+  patches_per_chip: 4
+  p_road: 0.0
+  min_valid_ratio: 0.5
+  augment: true
+dataloader:
+  train_batch_size: 32
+  num_workers: 4
+  pin_memory: true
+  cache_vram: true
+inference:
+  window_size: 256
+  stride: 192
+  window_batch_size: 16
+  threshold: 0.5
+model:
+  architecture: unet
+  encoder: efficientnet-b4
+  encoder_weights: imagenet
+  in_channels: 8
+  classes: 1
+training:
+  max_steps: 4525
+  eval_every_steps: 181
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
+
+
+--- models/combinatoria_arquitectura/09_enc_unet_convnext_t ---
+{
+  "experiment": "09_enc_unet_convnext_t",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 13,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.447304,
+      "f1": 0.61812,
+      "precision": 0.631472,
+      "recall": 0.605321
+    },
+    "Khartoum": {
+      "iou": 0.399664,
+      "f1": 0.571086,
+      "precision": 0.63049,
+      "recall": 0.521912
+    },
+    "Las Vegas": {
+      "iou": 0.47724,
+      "f1": 0.646124,
+      "precision": 0.641012,
+      "recall": 0.651317
+    },
+    "Paris": {
+      "iou": 0.369545,
+      "f1": 0.539661,
+      "precision": 0.54106,
+      "recall": 0.53827
+    },
+    "Shanghai": {
+      "iou": 0.442338,
+      "f1": 0.613363,
+      "precision": 0.633626,
+      "recall": 0.594355
+    }
+  }
+}
+experiment_name: 09_enc_unet_convnext_t
+seed: 42
+output_dir: models/combinatoria_arquitectura/09_enc_unet_convnext_t
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  sampling_mode: random
+  patch_size: 256
+  patches_per_chip: 4
+  p_road: 0.0
+  min_valid_ratio: 0.5
+  augment: true
+dataloader:
+  train_batch_size: 32
+  num_workers: 4
+  pin_memory: true
+  cache_vram: true
+inference:
+  window_size: 256
+  stride: 192
+  window_batch_size: 16
+  threshold: 0.5
+model:
+  architecture: unet
+  encoder: tu-convnext_tiny
+  encoder_weights: true
+  in_channels: 8
+  classes: 1
+training:
+  max_steps: 4525
+  eval_every_steps: 181
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
+
+
+--- models/combinatoria_arquitectura/10_enc_unet_convnext_s ---
+{
+  "experiment": "10_enc_unet_convnext_s",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 9,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.44719,
+      "f1": 0.618011,
+      "precision": 0.621141,
+      "recall": 0.614912
+    },
+    "Khartoum": {
+      "iou": 0.409102,
+      "f1": 0.580656,
+      "precision": 0.615055,
+      "recall": 0.549902
+    },
+    "Las Vegas": {
+      "iou": 0.482786,
+      "f1": 0.651187,
+      "precision": 0.614181,
+      "recall": 0.692939
+    },
+    "Paris": {
+      "iou": 0.367003,
+      "f1": 0.536945,
+      "precision": 0.496116,
+      "recall": 0.585097
+    },
+    "Shanghai": {
+      "iou": 0.432386,
+      "f1": 0.603729,
+      "precision": 0.655685,
+      "recall": 0.559402
+    }
+  }
+}
+experiment_name: 10_enc_unet_convnext_s
+seed: 42
+output_dir: models/combinatoria_arquitectura/10_enc_unet_convnext_s
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  sampling_mode: random
+  patch_size: 256
+  patches_per_chip: 4
+  p_road: 0.0
+  min_valid_ratio: 0.5
+  augment: true
+dataloader:
+  train_batch_size: 32
+  num_workers: 4
+  pin_memory: true
+  cache_vram: true
+inference:
+  window_size: 256
+  stride: 192
+  window_batch_size: 16
+  threshold: 0.5
+model:
+  architecture: unet
+  encoder: tu-convnext_small
+  encoder_weights: true
+  in_channels: 8
+  classes: 1
+training:
+  max_steps: 4525
+  eval_every_steps: 181
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
+
+
+--- models/combinatoria_arquitectura/11_trf_segformer_b2 ---
+{
+  "experiment": "11_trf_segformer_b2",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 18,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.463432,
+      "f1": 0.63335,
+      "precision": 0.656402,
+      "recall": 0.611862
+    },
+    "Khartoum": {
+      "iou": 0.424967,
+      "f1": 0.596459,
+      "precision": 0.627924,
+      "recall": 0.567996
+    },
+    "Las Vegas": {
+      "iou": 0.487166,
+      "f1": 0.65516,
+      "precision": 0.657078,
+      "recall": 0.653253
+    },
+    "Paris": {
+      "iou": 0.391739,
+      "f1": 0.562949,
+      "precision": 0.593907,
+      "recall": 0.535059
+    },
+    "Shanghai": {
+      "iou": 0.461162,
+      "f1": 0.631227,
+      "precision": 0.673914,
+      "recall": 0.593625
+    }
+  }
+}
+experiment_name: 11_trf_segformer_b2
+seed: 42
+output_dir: models/combinatoria_arquitectura/11_trf_segformer_b2
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  sampling_mode: random
+  patch_size: 256
+  patches_per_chip: 4
+  p_road: 0.0
+  min_valid_ratio: 0.5
+  augment: true
+dataloader:
+  train_batch_size: 32
+  num_workers: 4
+  pin_memory: true
+  cache_vram: true
+inference:
+  window_size: 256
+  stride: 192
+  window_batch_size: 16
+  threshold: 0.5
+model:
+  architecture: segformer
+  encoder: mit_b2
+  encoder_weights: imagenet
+  in_channels: 8
+  classes: 1
+training:
+  max_steps: 4525
+  eval_every_steps: 181
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
+
+
+--- models/combinatoria_arquitectura/12_trf_segformer_b3 ---
+{
+  "experiment": "12_trf_segformer_b3",
+  "checkpoint": "best_model.pt",
+  "checkpoint_epoch": 16,
+  "split": "validation",
+  "threshold": 0.5,
+  "metrics": {
+    "global": {
+      "iou": 0.473519,
+      "f1": 0.642705,
+      "precision": 0.663549,
+      "recall": 0.623131
+    },
+    "Khartoum": {
+      "iou": 0.441983,
+      "f1": 0.613021,
+      "precision": 0.636864,
+      "recall": 0.590899
+    },
+    "Las Vegas": {
+      "iou": 0.495921,
+      "f1": 0.663031,
+      "precision": 0.662934,
+      "recall": 0.663129
+    },
+    "Paris": {
+      "iou": 0.399475,
+      "f1": 0.570893,
+      "precision": 0.585804,
+      "recall": 0.556722
+    },
+    "Shanghai": {
+      "iou": 0.470853,
+      "f1": 0.640245,
+      "precision": 0.684914,
+      "recall": 0.601045
+    }
+  }
+}
+experiment_name: 12_trf_segformer_b3
+seed: 42
+output_dir: models/combinatoria_arquitectura/12_trf_segformer_b3
+data:
+  root_dir: data/raw/spacenet3
+  in_channels: 8
+  sampling_mode: random
+  patch_size: 256
+  patches_per_chip: 4
+  p_road: 0.0
+  min_valid_ratio: 0.5
+  augment: true
+dataloader:
+  train_batch_size: 32
+  num_workers: 4
+  pin_memory: true
+  cache_vram: true
+inference:
+  window_size: 256
+  stride: 192
+  window_batch_size: 16
+  threshold: 0.5
+model:
+  architecture: segformer
+  encoder: mit_b3
+  encoder_weights: imagenet
+  in_channels: 8
+  classes: 1
+training:
+  max_steps: 4525
+  eval_every_steps: 181
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+loss:
+  name: bce_dice
+  bce_weight: 0.5
+  dice_weight: 0.5
+  ignore_nodata: true
+

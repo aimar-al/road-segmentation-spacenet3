@@ -111,6 +111,56 @@ def evaluate_split(
     return meter.compute()
 
 
+def configure_differential_optimizer_and_freeze(
+    model: torch.nn.Module,
+    cfg: dict[str, Any],
+) -> tuple[torch.optim.Optimizer, list[torch.nn.Parameter]]:
+    """Build optimizer with differential encoder/decoder LR and freeze encoder body if configured."""
+    train_cfg = cfg["training"]
+    base_lr = float(train_cfg.get("learning_rate", 1e-3))
+    encoder_lr = float(train_cfg.get("encoder_lr", base_lr))
+    weight_decay = float(train_cfg.get("weight_decay", 1e-4))
+    freeze_steps = int(train_cfg.get("freeze_encoder_steps", 0))
+
+    # Si no se pide congelado ni LR diferencial, usamos build_optimizer estándar
+    if freeze_steps <= 0 and encoder_lr == base_lr:
+        return build_optimizer(model, cfg), []
+
+    # Identificar la primera capa de entrada (conv1 en ResNet) para mantenerla entrenable
+    # mientras se alinean los 8 canales multiespectrales con los filtros de ImageNet
+    input_stem_names = {"conv1", "patch_embed1", "stem"}
+    encoder_body_params = []
+    head_and_stem_params = []
+
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if name.startswith("encoder."):
+            subname = name.split(".", 2)[1]
+            if subname in input_stem_names:
+                head_and_stem_params.append(param)
+            else:
+                encoder_body_params.append(param)
+        else:
+            head_and_stem_params.append(param)
+
+    if freeze_steps > 0:
+        for p in encoder_body_params:
+            p.requires_grad = False
+
+    param_groups = [
+        {"params": head_and_stem_params, "lr": base_lr},
+        {"params": encoder_body_params, "lr": encoder_lr},
+    ]
+    opt_name = str(train_cfg.get("optimizer", "adamw")).lower()
+    if opt_name == "adamw":
+        optimizer = torch.optim.AdamW(param_groups, lr=base_lr, weight_decay=weight_decay)
+    else:
+        optimizer = torch.optim.Adam(param_groups, lr=base_lr, weight_decay=weight_decay)
+
+    return optimizer, encoder_body_params
+
+
 def save_config_snapshot(cfg: dict[str, Any], out_path: Path) -> None:
     """Save resolved config YAML to the experiment output directory."""
     import yaml
@@ -134,7 +184,7 @@ def run_training(config_path: str | Path) -> Path:
     train_loader = loaders["train"]
     model = build_model(cfg).to(device)
     criterion = build_loss(cfg).to(device)
-    optimizer = build_optimizer(model, cfg)
+    optimizer, frozen_encoder_params = configure_differential_optimizer_and_freeze(model, cfg)
 
     train_cfg = cfg["training"]
     band_indices = cfg.get("data", {}).get("band_indices", None)
@@ -226,6 +276,16 @@ def run_training(config_path: str | Path) -> Path:
             window_loss_sum += float(loss.item())
             window_steps += 1
             global_step += 1
+
+            freeze_steps = int(train_cfg.get("freeze_encoder_steps", 0))
+            if freeze_steps > 0 and global_step == freeze_steps and frozen_encoder_params:
+                for p in frozen_encoder_params:
+                    p.requires_grad = True
+                unfrozen_total = sum(p.numel() for p in model.parameters() if p.requires_grad)
+                print(
+                    f"[Step {global_step}] Encoder unfrozen! Active trainable params: {unfrozen_total:,} "
+                    f"(encoder_lr={optimizer.param_groups[1]['lr']:.2e}, head_lr={optimizer.param_groups[0]['lr']:.2e})"
+                )
 
             is_eval_point = (global_step % eval_every_steps == 0) or (global_step == total_steps)
             if is_eval_point:
