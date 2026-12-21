@@ -1,39 +1,39 @@
 {
   "experiment": "10_enc_unet_convnext_s",
   "checkpoint": "best_model.pt",
-  "checkpoint_epoch": 9,
+  "checkpoint_epoch": 22,
   "split": "validation",
   "threshold": 0.5,
   "metrics": {
     "global": {
-      "iou": 0.44719,
-      "f1": 0.618011,
-      "precision": 0.621141,
-      "recall": 0.614912
+      "iou": 0.501533,
+      "f1": 0.668028,
+      "precision": 0.650192,
+      "recall": 0.68687
     },
     "Khartoum": {
-      "iou": 0.409102,
-      "f1": 0.580656,
-      "precision": 0.615055,
-      "recall": 0.549902
+      "iou": 0.480775,
+      "f1": 0.649355,
+      "precision": 0.633817,
+      "recall": 0.665675
     },
     "Las Vegas": {
-      "iou": 0.482786,
-      "f1": 0.651187,
-      "precision": 0.614181,
-      "recall": 0.692939
+      "iou": 0.521972,
+      "f1": 0.685916,
+      "precision": 0.655982,
+      "recall": 0.718711
     },
     "Paris": {
-      "iou": 0.367003,
-      "f1": 0.536945,
-      "precision": 0.496116,
-      "recall": 0.585097
+      "iou": 0.43806,
+      "f1": 0.609237,
+      "precision": 0.588948,
+      "recall": 0.630974
     },
     "Shanghai": {
-      "iou": 0.432386,
-      "f1": 0.603729,
-      "precision": 0.655685,
-      "recall": 0.559402
+      "iou": 0.495894,
+      "f1": 0.663007,
+      "precision": 0.657915,
+      "recall": 0.668179
     }
   }
 }

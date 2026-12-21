@@ -33,7 +33,7 @@ training:
   weight_decay: 0.0001
   optimizer: adamw
   scheduler: cosine
-  amp: true
+  amp: false
 loss:
   name: bce_dice
   bce_weight: 0.5

@@ -246,6 +246,7 @@ class SpaceNet3PatchDataset(Dataset):
         self.augment = augment
         self.max_tries = max_tries
         self.base_seed = seed
+        self._call_counts: dict[int, int] = {}
 
         meta_path = self.data_root / "METADATA" / "sample.parquet"
         df = pd.read_parquet(meta_path)
@@ -307,6 +308,7 @@ class SpaceNet3PatchDataset(Dataset):
                     f"[VRAM Cache] Skipped for '{split}' (CUDA unavailable or < {min_free_vram_gb:.0f} GB free VRAM); "
                     "falling back to disk."
                 )
+            self._call_counts: dict[int, int] = {}
 
     def __len__(self) -> int:
         return len(self.df) * self.patches_per_chip
@@ -314,7 +316,11 @@ class SpaceNet3PatchDataset(Dataset):
     def _get_rng(self, idx: int) -> np.random.Generator:
         worker_info = torch.utils.data.get_worker_info()
         worker_id = worker_info.id if worker_info is not None else 0
-        return np.random.default_rng(self.base_seed + idx * 1009 + worker_id * 9176)
+        count = self._call_counts.get(idx, 0)
+        self._call_counts[idx] = count + 1
+        return np.random.default_rng(
+            self.base_seed + idx * 1009 + count * 7919 + worker_id * 9176
+        )
 
     def _sample_aligned_coords(
         self,
